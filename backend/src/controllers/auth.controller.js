@@ -1,80 +1,103 @@
-const userModel = require('../models/user.model');
-const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const User = require('../models/user.model');
+const { config } = require('../config/env');
+const { toPublicUser } = require('../utils/user');
+const { HttpError, unauthorized } = require('../utils/httpError');
+const { escapeRegex } = require('../utils/strings');
 
-async function registerUser(req, res) {
-    const { username, email, password, role='user' } = req.body;
+const signToken = (user) => {
+    const token = jwt.sign(
+        { id: user._id.toString(), role: user.role },
+        config.jwtSecret,
+        { expiresIn: config.jwtExpiresIn, algorithm: 'HS256' },
+    );
 
-    const isUserAlreadyExists = await userModel.findOne({
+    return { token, cookieOptions: { ...config.cookie, maxAge: config.jwtExpiresInMs } };
+};
+
+const registerUser = async (req, res) => {
+    const { username, email, password } = req.body;
+
+    const existingUser = await User.findOne({
         $or: [
-            {username},
-            {email}
-        ]
-    });
-    if(isUserAlreadyExists) {
-        return res.status(409).json({ message: 'User already exists' });
+            { username },
+            { email: new RegExp(`^${escapeRegex(email)}$`, 'i') },
+        ],
+    }).select('_id');
+
+    if (existingUser) {
+        throw new HttpError(409, 'Username or email already exists');
     }
 
-    const user = await userModel.create({
-        username,
-        email,
-        password: await bcrypt.hash(password, 10),
-        role
-    });
+    let user;
+    try {
+        user = await User.create({
+            username,
+            email,
+            password: await bcrypt.hash(password, 12),
+            role: 'user',
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            throw new HttpError(409, 'Username or email already exists');
+        }
+        throw error;
+    }
 
-    const token = jwt.sign({
-        id: user.id,
-        role: user.role
-    }, process.env.JWT_SECRET);
+    const { token, cookieOptions } = signToken(user);
+    res.cookie('token', token, cookieOptions);
 
-    res.cookie('token', token);
     res.status(201).json({
         message: 'User registered successfully',
-        user: {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            role: user.role
-        }
+        user: toPublicUser(user),
     });
-}
+};
 
+const loginUser = async (req, res) => {
+    const { username, email, password } = req.body;
+    const query = [];
 
-async function loginUser(req, res) {
-    const {username , email, password} = req.body;
+    if (username) query.push({ username });
+    if (email) query.push({ email: new RegExp(`^${escapeRegex(email.toLowerCase())}$`, 'i') });
 
-    const user = await userModel.findOne({
-        $or: [
-            {username},
-            {email}
-        ]
-    });
+    const user = await User.findOne({ $or: query }).select('+password');
 
-    if(!user){
-        return res.status(401).json({message: 'Invalid credentials'});
+    if (!user) {
+        throw unauthorized('Invalid credentials');
     }
 
     const isPasswordValid = await bcrypt.compare(password, user.password);
-    if(!isPasswordValid) {
-        return res.status(401).json({message: 'Invalid credentials'});
+
+    if (!isPasswordValid) {
+        throw unauthorized('Invalid credentials');
     }
 
-    const token = jwt.sign({
-        id: user._id,
-        role: user.role
-    },process.env.JWT_SECRET);
-
-    res.cookie('token', token);
+    const { token, cookieOptions } = signToken(user);
+    res.cookie('token', token, cookieOptions);
 
     res.status(200).json({
         message: 'User logged in successfully',
-        user: {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            role: user.role
-        }
+        user: toPublicUser(user),
     });
-}
+};
 
-module.exports = {registerUser, loginUser};
+const logoutUser = (req, res) => {
+    res.clearCookie('token', config.cookie);
+    res.status(200).json({ message: 'User logged out successfully' });
+};
+
+const getCurrentUser = async (req, res) => {
+    const user = await User.findById(req.user.id).select('-password').lean();
+
+    if (!user) {
+        throw unauthorized('User no longer exists');
+    }
+
+    res.status(200).json({
+        message: 'User fetched successfully',
+        user: toPublicUser(user),
+    });
+};
+
+module.exports = { registerUser, loginUser, logoutUser, getCurrentUser };

@@ -3,20 +3,25 @@ const mongoose = require('mongoose');
 const albumSchema = new mongoose.Schema({
     title: {
         type: String,
-        required: true
+        required: true,
+        trim: true,
+        minlength: 1,
+        maxlength: 120,
     },
     musics: [{
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'music'
+        ref: 'music',
     }],
     artist: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'user',
-        required: true
-    }
-
+        required: true,
+    },
+}, {
+    timestamps: true,
 });
 
-const albumModel = mongoose.model('album', albumSchema);
+albumSchema.index({ artist: 1, createdAt: -1 });
+albumSchema.index({ title: 1 });
 
-module.exports = albumModel;
+module.exports = mongoose.model('album', albumSchema);

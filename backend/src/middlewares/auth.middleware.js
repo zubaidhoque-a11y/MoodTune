@@ -1,55 +1,62 @@
 const jwt = require('jsonwebtoken');
+const { config } = require('../config/env');
+const { unauthorized, forbidden } = require('../utils/httpError');
 
-async function authArtist(req, res, next) {
-    const token = req.cookies.token;
+const extractToken = (req) => {
+    if (req.cookies && req.cookies.token) {
+        return req.cookies.token;
+    }
+
+    const header = req.headers.authorization;
+    if (header && /^Bearer\s+/i.test(header)) {
+        return header.replace(/^Bearer\s+/i, '').trim();
+    }
+
+    return null;
+};
+
+const authenticate = (req, res, next) => {
+    const token = extractToken(req);
 
     if (!token) {
-        return res.status(401).json({ message: 'Unauthorized' });
+        return next(unauthorized('Authentication required'));
     }
 
     try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        const payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
 
-        if (decoded.role !== 'artist') {
-            return res.status(403).json({ message: 'You dont have permission to access this resource' });
+        if (!payload || !payload.id || !payload.role) {
+            throw new Error('Invalid token payload');
         }
 
-        req.user = decoded;
-
-        next();
-    } 
-    catch (error) {
-        console.error(error);
-        return res.status(401).json({message: 'Error verifying token'})
-
-    }
-}
-
-
-async function authUser(req, res, next) {
-    const token = req.cookies.token;
-
-    if (!token) {
-        return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-        if (decoded.role !== 'user') {
-            return res.status(403).json({ message: 'You dont have access'});
+        req.user = { id: String(payload.id), role: payload.role };
+        return next();
+    } catch (error) {
+        if (error.name === 'TokenExpiredError') {
+            return next(unauthorized('Authentication token expired'));
         }
-
-        req.user = decoded;
-        next();
-    } 
-    catch (error) {
-        console.error(error);
-        return res.status(401).json({message: 'Error verifying token'})
-
+        if (error.name === 'JsonWebTokenError' || error.name === 'NotSupportedError') {
+            return next(unauthorized('Invalid authentication token'));
+        }
+        return next(error);
     }
-}
+};
 
+const authorize = (...roles) => (req, res, next) => {
+    if (!req.user) {
+        return next(unauthorized());
+    }
 
+    if (!roles.includes(req.user.role)) {
+        return next(forbidden());
+    }
 
-module.exports = {authArtist, authUser};
+    return next();
+};
+
+// Kept for backwards compatibility with the previous route names.
+// authUser accepts any authenticated user because artists must be able to browse music.
+const authUser = authenticate;
+const authArtist = [authenticate, authorize('artist')];
+
+module.exports = { authenticate, authorize, authUser, authArtist };
